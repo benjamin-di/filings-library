@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.6.1] - 2026-11-29
+
+### Fixed
+- Parse MarkitDigital's `date` field in `AsxAdapter._discover_markit()` and fall back to ASX's annual HTML announcements table when MarkitDigital returns zero kept financial filings.
+
+### Upgrade
+- Action required: none.
+- Rollback: compatible with 0.6.0.
+
 ## [0.6.0] - 2026-11-28
 
 ### Changed
