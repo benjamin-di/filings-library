@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.7.0] - 2026-11-29
+
+### Added
+- Add deterministic webcast vendor classification (`classify_webcast_vendor`) on webcast documents and status reports.
+- Add strictly scoped Document Pack completeness summary (`pack_coverage`, `webcast_vendors`, `coverage_summary`) to `filings_status` and Web API.
+
+### Fixed
+- Idempotently retire legacy non-direct-audio dead `audio_transcribe` jobs during sync.
+
+### Upgrade
+- Action required: none.
+- Rollback: compatible with 0.6.1.
+
 ## [0.6.1] - 2026-11-29
 
 ### Fixed
