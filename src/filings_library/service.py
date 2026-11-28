@@ -8,6 +8,7 @@ import threading
 from collections.abc import Callable, Collection, Mapping, Sequence
 from typing import Any, Protocol, TypeVar
 
+from filings_library.adapters.earnings_watch import classify_webcast_vendor
 from filings_library.adapters.sec_edgar import query_facts
 from filings_library.cas import ContentAddressedStore
 from filings_library.models import FormFamily
@@ -35,6 +36,39 @@ def clamp_max_chars(value: int) -> int:
 
 def clamp_limit_per_company(value: int) -> int:
     return max(MIN_LIMIT_PER_COMPANY, min(int(value), MAX_LIMIT_PER_COMPANY))
+
+
+_FILING_FAMILIES = frozenset(
+    {"annual_report", "quarterly_report", "interim_report", "current_report"}
+)
+_CORE_PACK_SLOTS = ("results_release", "filing", "presentation", "transcript")
+
+
+def compute_pack_coverage(
+    counts_by_family: Mapping[str, int],
+    *,
+    adapters: Sequence[str],
+    webcast_urls: Sequence[str],
+) -> dict[str, Any]:
+    """Compute a deterministic Document Pack completeness summary for one issuer."""
+    slots = {
+        "results_release": int(counts_by_family.get("results_release", 0)) > 0,
+        "filing": any(int(counts_by_family.get(fam, 0)) > 0 for fam in _FILING_FAMILIES),
+        "presentation": int(counts_by_family.get("presentation", 0)) > 0,
+        "transcript": int(counts_by_family.get("transcript", 0)) > 0,
+        "webcast": int(counts_by_family.get("webcast", 0)) > 0,
+        "databook": int(counts_by_family.get("databook", 0)) > 0,
+    }
+    vendor_counts: dict[str, int] = {}
+    for url in webcast_urls:
+        vendor = classify_webcast_vendor(url)
+        vendor_counts[vendor] = vendor_counts.get(vendor, 0) + 1
+    return {
+        "slots": slots,
+        "missing_core": [slot for slot in _CORE_PACK_SLOTS if not slots[slot]],
+        "has_ir_assets": "earnings_watch" in adapters,
+        "webcast_vendors": dict(sorted(vendor_counts.items())),
+    }
 
 
 class ScopeResolver(Protocol):
@@ -306,6 +340,20 @@ class FilingsService:
                 )
 
                 has_facts = self._store.get_company_facts(sk) is not None
+                webcast_rows = self._store.conn.execute(
+                    """
+                    SELECT source_url
+                    FROM documents
+                    WHERE source_key = ? AND form_family = 'webcast'
+                    """,
+                    (sk,),
+                ).fetchall()
+                webcast_urls = [str(r["source_url"]) for r in webcast_rows if r["source_url"]]
+                pack = compute_pack_coverage(
+                    counts_by_family,
+                    adapters=adapters,
+                    webcast_urls=webcast_urls,
+                )
 
                 issuer_reports.append(
                     {
@@ -318,12 +366,37 @@ class FilingsService:
                         "adapters": adapters,
                         "latest_filing_date": latest_filing_date,
                         "has_company_facts": has_facts,
+                        "pack_coverage": pack,
+                        "webcast_vendors": pack["webcast_vendors"],
                     }
                 )
+
+            agg_vendors: dict[str, int] = {}
+            for rep in issuer_reports:
+                for vendor, cnt in rep["webcast_vendors"].items():
+                    agg_vendors[vendor] = agg_vendors.get(vendor, 0) + int(cnt)
+            coverage_summary = {
+                "companies_with_transcript": sum(
+                    1 for rep in issuer_reports if rep["pack_coverage"]["slots"]["transcript"]
+                ),
+                "companies_with_webcast": sum(
+                    1 for rep in issuer_reports if rep["pack_coverage"]["slots"]["webcast"]
+                ),
+                "companies_with_presentation": sum(
+                    1 for rep in issuer_reports if rep["pack_coverage"]["slots"]["presentation"]
+                ),
+                "companies_missing_ir_assets": [
+                    rep["source_key"]
+                    for rep in issuer_reports
+                    if not rep["pack_coverage"]["has_ir_assets"]
+                ],
+                "webcast_vendors": dict(sorted(agg_vendors.items())),
+            }
 
             return {
                 "person": person,
                 "company_count": len(issuer_reports),
+                "coverage_summary": coverage_summary,
                 "companies": issuer_reports,
             }
 

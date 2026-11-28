@@ -1027,6 +1027,43 @@ class FilingsStore:
             )
             return next_status
 
+    def retire_non_direct_audio_jobs(self, is_direct_fn) -> int:
+        """Retire legacy non-direct-audio `audio_transcribe` jobs (e.g. YouTube/Vimeo HTML)."""
+        now = utc_now_iso()
+        rows = self._conn.execute(
+            """
+            SELECT id, payload_json
+            FROM jobs
+            WHERE kind = 'audio_transcribe' AND status IN ('pending', 'dead')
+            """
+        ).fetchall()
+        retired_ids: list[int] = []
+        for row in rows:
+            try:
+                payload = json.loads(str(row["payload_json"] or "{}"))
+            except ValueError:
+                payload = {}
+            url = str(payload.get("source_url") or "")
+            if not is_direct_fn(url):
+                retired_ids.append(int(row["id"]))
+        if not retired_ids:
+            return 0
+        with self._tx():
+            for job_id in retired_ids:
+                self._conn.execute(
+                    """
+                    UPDATE jobs
+                    SET status = 'done',
+                        last_error = 'superseded: non-direct-audio webcast bookmark',
+                        lease_owner = NULL,
+                        lease_expires_at = NULL,
+                        updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (now, job_id),
+                )
+        return len(retired_ids)
+
     # ------------------------------------------------------------------
     # Storage usage & quotas
     # ------------------------------------------------------------------

@@ -283,3 +283,126 @@ async def test_sync_ingests_pptx_webcast_asr_and_official_transcript_supersedes_
         transcript_origin_for(official_doc.form_type, str(official_doc.form_family)) == "official"
     )
     store.close()
+
+
+def test_classify_webcast_vendor_families() -> None:
+    from filings_library.adapters.earnings_watch import classify_webcast_vendor
+
+    assert classify_webcast_vendor("https://cdn.example.com/call.mp3") == "direct_audio"
+    assert classify_webcast_vendor("https://www.youtube.com/watch?v=abc123") == "youtube"
+    assert classify_webcast_vendor("https://youtu.be/abc123") == "youtube"
+    assert classify_webcast_vendor("https://vimeo.com/event/5855418") == "vimeo"
+    assert classify_webcast_vendor("https://edge.media-server.com/mmc/p/jqywhtp3") == "media_server"
+    assert classify_webcast_vendor("https://events.q4inc.com/attendee/790745385") == "q4inc"
+    assert (
+        classify_webcast_vendor("https://event.webcasts.com/starthere.jsp?ei=1") == "webcasts_com"
+    )
+    assert classify_webcast_vendor("https://event.summitcast.com/view/abc") == "summitcast"
+    assert classify_webcast_vendor("https://event.on24.com/wcc/r/123/456") == "on24"
+    assert (
+        classify_webcast_vendor("https://ir.example.com/events/event-details/2026/q3-call")
+        == "official_event_page"
+    )
+    assert classify_webcast_vendor("https://misc.example.org/replay") == "other"
+
+
+@pytest.mark.asyncio
+async def test_status_pack_coverage_scoping_and_retire_dead_webcast_jobs(tmp_path: Path) -> None:
+    from filings_library.adapters.earnings_watch import is_direct_audio_url
+    from filings_library.models import CompanyTarget, DocumentRecord
+    from filings_library.service import FilingsService, StaticScopeResolver
+
+    store = FilingsStore(tmp_path / "filings.sqlite3")
+    cas = ContentAddressedStore(tmp_path / "objects")
+
+    store.upsert_company(
+        CompanyTarget(source_key="alpha", ticker="ALPH", exchange="XNAS", name="Alpha Corp")
+    )
+    store.upsert_company(
+        CompanyTarget(source_key="secret-co", ticker="SECR", exchange="XNAS", name="Secret Corp")
+    )
+    store.upsert_document(
+        DocumentRecord(
+            document_id="doc-alpha-rel",
+            source_key="alpha",
+            adapter=SourceAdapter.SEC_EDGAR,
+            external_id="rel-1",
+            form_type="10-Q",
+            form_family=FormFamily.QUARTERLY_REPORT,
+            title="Q3 10-Q",
+            filing_date="2026-11-05",
+            source_url="https://www.sec.gov/Archives/edgar/data/1/q3.htm",
+            source_sha256="a" * 64,
+            source_mime="text/html",
+            source_bytes=100,
+        )
+    )
+    store.upsert_document(
+        DocumentRecord(
+            document_id="doc-alpha-wc",
+            source_key="alpha",
+            adapter=SourceAdapter.EARNINGS_WATCH,
+            external_id="wc-1",
+            form_type="webcast_replay",
+            form_family=FormFamily.WEBCAST,
+            title="Q3 Call Webcast",
+            filing_date="2026-11-05",
+            source_url="https://edge.media-server.com/mmc/p/demo123",
+            source_sha256="b" * 64,
+            source_mime="text/html",
+            source_bytes=50,
+        )
+    )
+    store.upsert_document(
+        DocumentRecord(
+            document_id="doc-secret-tr",
+            source_key="secret-co",
+            adapter=SourceAdapter.EARNINGS_WATCH,
+            external_id="tr-1",
+            form_type="transcript",
+            form_family=FormFamily.TRANSCRIPT,
+            title="Secret Transcript",
+            filing_date="2026-11-05",
+            source_url="https://ir.example.com/secret.pdf",
+            source_sha256="c" * 64,
+            source_mime="application/pdf",
+            source_bytes=50,
+        )
+    )
+
+    svc = FilingsService(
+        store,
+        cas,
+        scope_resolver=StaticScopeResolver({"alice": ["alpha"]}),
+    )
+    st = await svc.status("alice")
+    assert st["company_count"] == 1
+    assert st["coverage_summary"]["companies_with_transcript"] == 0
+    assert st["coverage_summary"]["companies_with_webcast"] == 1
+    assert st["coverage_summary"]["webcast_vendors"] == {"media_server": 1}
+    assert st["coverage_summary"]["companies_missing_ir_assets"] == []
+    comp = st["companies"][0]
+    assert comp["pack_coverage"]["slots"]["filing"] is True
+    assert comp["pack_coverage"]["slots"]["webcast"] is True
+    assert comp["pack_coverage"]["slots"]["transcript"] is False
+    assert "transcript" in comp["pack_coverage"]["missing_core"]
+
+    # Retire non-direct-audio dead jobs while preserving real direct-audio jobs
+    yt_job = store.enqueue_job_if_absent(
+        "audio_transcribe",
+        {"source_key": "alpha", "source_url": "https://www.youtube.com/watch?v=demo"},
+    )
+    mp3_job = store.enqueue_job_if_absent(
+        "audio_transcribe",
+        {"source_key": "alpha", "source_url": "https://cdn.example.com/call.mp3"},
+    )
+    assert yt_job is not None and mp3_job is not None
+    store.conn.execute("UPDATE jobs SET status='dead' WHERE id=?", (yt_job,))
+    store.conn.commit()
+    retired = store.retire_non_direct_audio_jobs(is_direct_audio_url)
+    assert retired == 1
+    yt_status = store.conn.execute("SELECT status FROM jobs WHERE id=?", (yt_job,)).fetchone()[0]
+    mp3_status = store.conn.execute("SELECT status FROM jobs WHERE id=?", (mp3_job,)).fetchone()[0]
+    assert yt_status == "done"
+    assert mp3_status == "pending"
+    store.close()

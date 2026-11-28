@@ -184,6 +184,7 @@ async def _drain_audio_transcriptions(
     url_resolver: HostResolver | None,
     transcriber: Callable[[bytes, str], Awaitable[tuple[bytes, ExtractedDocument]]] | None,
 ) -> None:
+    store.retire_non_direct_audio_jobs(is_direct_audio_url)
     ssh_cfg = (
         cfg.parakeet_ssh_config or os.environ.get("FILINGS_PARAKEET_WORKER_SSH_CONFIG", "").strip()
     )

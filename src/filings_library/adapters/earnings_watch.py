@@ -35,6 +35,39 @@ def is_direct_audio_url(url: str) -> bool:
     return path.endswith(DIRECT_AUDIO_EXTENSIONS)
 
 
+def classify_webcast_vendor(url: str) -> str:
+    """Classify a webcast/replay URL into a normalized vendor family for coverage reporting."""
+    raw = (url or "").strip()
+    if not raw:
+        return "other"
+    if is_direct_audio_url(raw):
+        return "direct_audio"
+    parsed = urlparse(raw)
+    host = (parsed.hostname or "").lower().rstrip(".")
+    path = (parsed.path or "").lower()
+    if host in {"youtube.com", "youtu.be"} or host.endswith(".youtube.com"):
+        return "youtube"
+    if host == "vimeo.com" or host.endswith(".vimeo.com"):
+        return "vimeo"
+    if host == "media-server.com" or host.endswith(".media-server.com"):
+        return "media_server"
+    if (
+        host in {"q4inc.com", "q4cdn.com"}
+        or host.endswith(".q4inc.com")
+        or host.endswith(".q4cdn.com")
+    ):
+        return "q4inc"
+    if host == "webcasts.com" or host.endswith(".webcasts.com"):
+        return "webcasts_com"
+    if host == "summitcast.com" or host.endswith(".summitcast.com"):
+        return "summitcast"
+    if host == "on24.com" or host.endswith(".on24.com"):
+        return "on24"
+    if "/event-details/" in path or "/events/" in path or "/investor" in path:
+        return "official_event_page"
+    return "other"
+
+
 _CATEGORY_TO_FAMILY: dict[DocumentCategory, FormFamily] = {
     DocumentCategory.RESULTS_RELEASE: FormFamily.RESULTS_RELEASE,
     DocumentCategory.FINANCIAL_STATEMENTS: FormFamily.FINANCIAL_STATEMENTS,

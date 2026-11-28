@@ -25,6 +25,7 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from starlette.routing import BaseRoute, Route
 
+from filings_library.adapters.earnings_watch import classify_webcast_vendor
 from filings_library.models import DocumentRecord, ExtractedSection
 from filings_library.service import FilingsService, clamp_limit
 from filings_library.targets_client import HubUnavailableError
@@ -647,6 +648,11 @@ def build_web_routes(
             item["transcript_origin"] = transcript_origin_for(
                 str(d.get("form_type") or ""), str(d.get("form_family") or "")
             )
+            item["webcast_vendor"] = (
+                classify_webcast_vendor(str(d.get("source_url") or ""))
+                if str(d.get("form_family") or "") == "webcast"
+                else None
+            )
             item["viewer_url"] = build_viewer_url(public_base_url, str(d["document_id"]))
             enriched.append(item)
         return _json({"documents": enriched, "count": len(enriched)})
@@ -731,6 +737,11 @@ def build_web_routes(
                         ),
                         "transcript_origin": transcript_origin_for(
                             doc.form_type, str(doc.form_family)
+                        ),
+                        "webcast_vendor": (
+                            classify_webcast_vendor(doc.source_url)
+                            if str(doc.form_family) == "webcast"
+                            else None
                         ),
                         "ticker": company.ticker if company else "",
                         "company_name": company.name if company else doc.source_key,
