@@ -407,3 +407,65 @@ async def test_asx_rejects_malformed_document_key() -> None:
     cands = await adapter.discover(company, today=date(2026, 11, 28))
     assert len(cands) == 1
     assert cands[0].external_id == "2924-02881234-6A1234567"
+
+
+@pytest.mark.asyncio
+async def test_asx_parses_date_field_and_falls_back_to_html_when_markit_has_zero_kept() -> None:
+    markit_buybacks_only = {
+        "data": {
+            "items": [
+                {
+                    "headline": "Update - Notification of buy-back - ACME",
+                    "date": "2026-11-26T21:22:01.000Z",
+                    "documentKey": "2924-03167532-6A1357454",
+                }
+            ]
+        }
+    }
+    asx_html = (
+        "<html><body><table>"
+        "<tr><td>25/08/2026 08:30 AM</td><td>Yes</td>"
+        "<td><a href='/asx/v2/statistics/displayAnnouncement.do?display=pdf&idsId=02881234'>"
+        "FY26 Annual Report</a></td></tr>"
+        "</table></body></html>"
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if "asx.api.markitdigital.com" in str(request.url):
+            return httpx.Response(200, json=markit_buybacks_only)
+        return httpx.Response(200, text=asx_html, headers={"content-type": "text/html"})
+
+    adapter = AsxAdapter(
+        backfill_years=1,
+        transport=httpx.MockTransport(handler),
+        resolver=_public_resolver,
+    )
+    company = CompanyTarget(
+        source_key="acme-au", ticker="ACME", exchange="XASX", name="Acme AU Ltd"
+    )
+    cands = await adapter.discover(company, today=date(2026, 11, 28))
+    assert len(cands) == 1
+    assert cands[0].filing_date == "2026-08-25"
+    assert cands[0].form_family == FormFamily.ANNUAL_REPORT
+
+    # Also verify MarkitDigital `date` field works directly when a financial item is present
+    markit_with_date = {
+        "data": {
+            "items": [
+                {
+                    "headline": "Half Year Financial Report",
+                    "date": "2026-08-20T00:00:00.000Z",
+                    "documentKey": "2924-03167532-6A9999999",
+                }
+            ]
+        }
+    }
+    adapter2 = AsxAdapter(
+        backfill_years=1,
+        transport=httpx.MockTransport(lambda _req: httpx.Response(200, json=markit_with_date)),
+        resolver=_public_resolver,
+    )
+    cands2 = await adapter2.discover(company, today=date(2026, 11, 28))
+    assert len(cands2) == 1
+    assert cands2[0].filing_date == "2026-08-20"
+    assert cands2[0].external_id == "2924-03167532-6A9999999"

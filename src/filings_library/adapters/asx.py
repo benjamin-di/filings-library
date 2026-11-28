@@ -201,7 +201,7 @@ class AsxAdapter:
             timeout=self._timeout,
         ) as client:
             candidates = await self._discover_markit(client, company, code, cutoff=cutoff)
-            if candidates is not None:
+            if candidates:
                 return candidates
             return await self._discover_html_fallback(
                 client, company, code, ref_date=ref_date, cutoff=cutoff
@@ -252,7 +252,12 @@ class AsxAdapter:
                 continue
 
             fdate = _parse_asx_iso_date(
-                str(item.get("documentReleaseDate") or item.get("releaseDate") or "")
+                str(
+                    item.get("date")
+                    or item.get("documentReleaseDate")
+                    or item.get("releaseDate")
+                    or ""
+                )
             )
             if not fdate or fdate < cutoff:
                 continue
